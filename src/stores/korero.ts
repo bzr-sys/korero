@@ -168,8 +168,8 @@ export const useKoreroStore = defineStore('korero', () => {
   // What a signed-in user sees. Korero only runs in an org on an org plan.
   const gate = computed<'choose' | 'plan' | 'setup' | 'loading' | 'ready'>(() => {
     if (!currentOrg.value) return 'choose'
-    // Orgs can only buy org plans, so active = on an org plan
-    if (!currentOrg.value.active) return 'plan'
+    // Orgs can only buy org plans, so paying = on an org plan. Unknown (no plans): open.
+    if (currentOrg.value.paying === false) return 'plan'
     if (awaitingSetup.value) return 'setup'
     if (!state.value) return 'loading'
     return 'ready'
@@ -238,7 +238,7 @@ export const useKoreroStore = defineStore('korero', () => {
 
   // Reopens the current org if it changed (plan, membership) or waits for setup
   async function reloadOrgs() {
-    const key = () => `${currentOrg.value?.id}:${currentOrg.value?.active}`
+    const key = () => `${currentOrg.value?.id}:${currentOrg.value?.paying}`
     const before = key()
     await setOrgs()
     if (await chooseOnlyOrg()) {
@@ -272,7 +272,7 @@ export const useKoreroStore = defineStore('korero', () => {
     currentConversation.value = undefined
     groups.value = {}
 
-    if (!config.value || !currentOrg.value?.active) {
+    if (!config.value || !currentOrg.value || currentOrg.value.paying === false) {
       return
     }
     const bzrCtx = await bzr.createContext({ ownerId: config.value.currentTeam })

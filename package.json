@@ -14,7 +14,7 @@
     "format": "prettier --write src/"
   },
   "dependencies": {
-    "@bzr/bazaar": "1.11.0",
+    "@bzr/bazaar": "1.12.0",
     "@tiptap/core": "3.34.0",
     "@tiptap/extension-image": "3.34.0",
     "@tiptap/extension-list": "3.34.0",

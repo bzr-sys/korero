@@ -21,7 +21,7 @@ function openOrgModal() {
       <div class="min-w-0 flex-1">
         <div class="font-bold truncate">{{ org.name }}</div>
         <div class="opacity-70 text-sm truncate">@{{ org.handle }}</div>
-        <template v-if="!org.active">
+        <template v-if="org.paying === false">
           <button
             v-if="koreroStore.isOrgAdmin(org)"
             class="link text-sm text-amber-700"
