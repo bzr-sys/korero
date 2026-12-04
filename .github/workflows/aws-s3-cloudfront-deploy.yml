@@ -23,6 +23,8 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
     steps:
       - uses: actions/checkout@v3
+      - name: Locked versions at least 7 days old
+        run: node scripts/check-release-age.mjs
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
