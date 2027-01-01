@@ -11,10 +11,9 @@ import {
   CollectionAPI,
   GranteeType,
   PermissionType,
-  noSharingNotification,
   isNoPermissionError,
   BazaarContext,
-  type Permission
+  type Rules
 } from '@bzr/bazaar'
 import type { Channel, Config, Conversation, Message, Workspace } from '@/types'
 import { dateStrToISO } from '@/date'
@@ -38,80 +37,45 @@ const emptyGroup: PermissionGroup = {
   members: []
 }
 
-// The group reads messages, only its author changes one
-async function grantMessagePermissions(bzrCtx: BazaarContext, teamId: string) {
-  await bzrCtx.permissions.create(
-    {
-      collectionName: MESSAGE_COLLECTION,
-      granteeType: GranteeType.ORG,
-      granteeId: teamId,
-      types: [PermissionType.READ],
-      filter: { group: { $in: '$groups' } }
-    },
-    noSharingNotification
-  )
-  await bzrCtx.permissions.create(
-    {
-      collectionName: MESSAGE_COLLECTION,
-      granteeType: GranteeType.ORG,
-      granteeId: teamId,
-      types: [PermissionType.INSERT, PermissionType.UPDATE, PermissionType.DELETE],
-      filter: { group: { $in: '$groups' }, authorId: '$user' }
-    },
-    noSharingNotification
-  )
-}
+const inGroup = { group: { $in: '$groups' } }
+const allTypes = [
+  PermissionType.READ,
+  PermissionType.INSERT,
+  PermissionType.UPDATE,
+  PermissionType.DELETE
+]
+const org = { granteeType: GranteeType.ORG, granteeId: '$owner' } as const
 
-// Older teams have one grant letting the group change anyone's messages. Grants
-// add up, so it has to go. The new ones come first: nobody loses access meanwhile.
-async function tightenMessagePermissions(bzrCtx: BazaarContext, teamId: string) {
-  try {
-    const grants = await bzrCtx.permissions.list({
-      collectionName: MESSAGE_COLLECTION,
-      granteeType: GranteeType.ORG,
-      granteeId: teamId
-    })
-    const isAuthorOnly = (grant: Permission) => grant.filter?.authorId === '$user'
-    const old = grants.filter(
-      (grant) => grant.types.includes(PermissionType.UPDATE) && !isAuthorOnly(grant)
-    )
-    if (old.length === 0) {
-      return
-    }
-    if (!grants.some(isAuthorOnly)) {
-      await grantMessagePermissions(bzrCtx, teamId)
-    }
-    await Promise.all(old.map((grant) => bzrCtx.permissions.delete(grant.id)))
-  } catch (e: unknown) {
-    // Tried again on the next sign-in
-    console.error('Could not tighten message permissions', e)
-  }
-}
-
-// Only admins create collections. One signing in sets up all of them, so members
-// never run into a missing one. False: a member has to wait for that.
-async function setUpCollections(
-  bzrCtx: BazaarContext,
-  collections: [
-    string,
-    CollectionAPI<Channel> | CollectionAPI<Conversation> | CollectionAPI<Message>
-  ][]
-): Promise<boolean> {
-  try {
-    const existing = await bzrCtx.collections.list()
-    for (const [name, collection] of collections) {
-      if (!existing.includes(name)) {
-        // Using a missing collection creates it and runs its onCreate
-        await collection.getAll({}, { endOffset: 1 })
+// Who may do what in an org's DB. The group reads messages, only its author changes one.
+const orgRules: Rules = {
+  collections: {
+    [CHANNEL_COLLECTION]: [{ ...org, types: allTypes, filter: inGroup }],
+    [CONVERSATION_COLLECTION]: [{ ...org, types: allTypes, filter: inGroup }],
+    [MESSAGE_COLLECTION]: [
+      { ...org, types: [PermissionType.READ], filter: inGroup },
+      {
+        ...org,
+        types: [PermissionType.INSERT, PermissionType.UPDATE, PermissionType.DELETE],
+        filter: { ...inGroup, authorId: '$user' }
       }
-    }
-    return true
+    ]
+  },
+  // Older orgs let the group change anyone's messages
+  retire: [{ collectionName: MESSAGE_COLLECTION, ...org, types: allTypes, filter: inGroup }]
+}
+
+// Only admins set up an org's DB: the context applies the rules for them.
+// False: it isn't yet, and this user can't
+async function isSetUp(bzrCtx: BazaarContext): Promise<boolean> {
+  try {
+    const report = await bzrCtx.permissions.apply(orgRules, { dryRun: true })
+    return report.collections.length === 0
   } catch (e: unknown) {
     if (isNoPermissionError(e)) {
       return false
     }
     // Anything else shows up where the collection gets used
-    console.error('Could not set up collections', e)
+    console.error('Could not set up the org', e)
     return true
   }
 }
@@ -275,7 +239,10 @@ export const useKoreroStore = defineStore('korero', () => {
     if (!config.value || !currentOrg.value || currentOrg.value.paying === false) {
       return
     }
-    const bzrCtx = await bzr.createContext({ ownerId: config.value.currentTeam })
+    const bzrCtx = await bzr.createContext({
+      ownerId: config.value.currentTeam,
+      rules: orgRules
+    })
     const opened = await setState(config.value, bzrCtx)
     // Switched again meanwhile
     if (mine !== opening) {
@@ -290,61 +257,11 @@ export const useKoreroStore = defineStore('korero', () => {
 
   async function setState(config: Config, bzrCtx: BazaarContext) {
     const collections = {
-      channelCollection: bzrCtx.collection<Channel>(CHANNEL_COLLECTION, {
-        onCreate: async () => {
-          // create permissions for group
-          await bzrCtx.permissions.create(
-            {
-              collectionName: CHANNEL_COLLECTION,
-              granteeType: GranteeType.ORG,
-              granteeId: config.currentTeam,
-              types: [
-                PermissionType.INSERT,
-                PermissionType.UPDATE,
-                PermissionType.DELETE,
-                PermissionType.READ
-              ],
-              filter: { group: { $in: '$groups' } }
-            },
-            noSharingNotification
-          )
-        }
-      }),
-      conversationCollection: bzrCtx.collection<Conversation>(CONVERSATION_COLLECTION, {
-        onCreate: async () => {
-          // create permissions for group
-          await bzrCtx.permissions.create(
-            {
-              collectionName: CONVERSATION_COLLECTION,
-              granteeType: GranteeType.ORG,
-              granteeId: config.currentTeam,
-              types: [
-                PermissionType.INSERT,
-                PermissionType.UPDATE,
-                PermissionType.DELETE,
-                PermissionType.READ
-              ],
-              filter: { group: { $in: '$groups' } }
-            },
-            noSharingNotification
-          )
-        }
-      }),
-      messageCollection: bzrCtx.collection<Message>(MESSAGE_COLLECTION, {
-        onCreate: async () => {
-          await grantMessagePermissions(bzrCtx, config.currentTeam)
-          // TODO create permission to create backlinks
-        }
-      })
+      channelCollection: bzrCtx.collection<Channel>(CHANNEL_COLLECTION),
+      conversationCollection: bzrCtx.collection<Conversation>(CONVERSATION_COLLECTION),
+      messageCollection: bzrCtx.collection<Message>(MESSAGE_COLLECTION)
     }
-    const ready = await setUpCollections(bzrCtx, [
-      [CHANNEL_COLLECTION, collections.channelCollection],
-      [CONVERSATION_COLLECTION, collections.conversationCollection],
-      [MESSAGE_COLLECTION, collections.messageCollection]
-    ])
-    if (ready) {
-      await tightenMessagePermissions(bzrCtx, config.currentTeam)
-    }
+    const ready = await isSetUp(bzrCtx)
     return { ready, state: { config, bzr: bzrCtx, ...collections } }
   }
 
